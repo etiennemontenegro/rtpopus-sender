@@ -1,0 +1,150 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ------------------------------------------------------------------- macOS
+  #
+  # Two images because a .mxo is a single-architecture binary unless every
+  # dependency is universal, and Homebrew is not. macos-15 is arm64;
+  # macos-15-intel is the x86_64 image (available until Aug 2027).
+  macos:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the SDK derives a bundle version from git describe
+
+      - name: Install GStreamer
+        run: brew install pkg-config gstreamer gst-plugins-base gst-plugins-good
+
+      - name: Check GStreamer elements
+        run: |
+          for e in opusenc opusdec rtpopuspay udpsink rtpjitterbuffer audioresample audioconvert; do
+            gst-inspect-1.0 "$e" >/dev/null || { echo "missing GStreamer element: $e"; exit 1; }
+          done
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      # Real RTP/Opus over the loopback interface, then the lifecycle suite.
+      # Neither test needs an audio device, only the GStreamer plugins.
+      - name: Test transport
+        run: |
+          cmake -B build-test -DCMAKE_BUILD_TYPE=Release test
+          cmake --build build-test --parallel
+          ./build-test/loopback_test 4 5910
+          ./build-test/lifecycle_test
+
+      - name: Upload externals
+        uses: actions/upload-artifact@v4
+        with:
+          name: max-rtpopus-macos-${{ matrix.arch }}
+          path: externals/
+          if-no-files-found: error
+
+  # ----------------------------------------------------------------- Windows
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    env:
+      GSTREAMER_ROOT: C:\gstreamer\1.0\msvc_x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install GStreamer (MSVC, runtime + development)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Keep in sync with the GStreamer version in README.md. One installer
+          # provides both the runtime DLLs and the headers/import libraries.
+          $v   = '1.28.9'
+          $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$v/msvc/gstreamer-1.0-msvc-x86_64-$v.exe"
+          $exe = Join-Path $env:RUNNER_TEMP 'gstreamer.exe'
+          curl.exe -fsSL --retry 3 -o $exe $url
+          Start-Process -FilePath $exe -ArgumentList '/S' -Wait
+          if (-not (Test-Path "$env:GSTREAMER_ROOT\lib\pkgconfig")) {
+            throw "GStreamer did not install to $env:GSTREAMER_ROOT"
+          }
+
+      - name: Install pkg-config
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # MSYS2's pkg-config is not on PATH and the MSYS build emits POSIX
+          # paths CMake cannot use, so install a native Windows build.
+          choco install pkgconfiglite -y --no-progress
+          $pc = Get-ChildItem 'C:\ProgramData\chocolatey' -Filter 'pkg-config.exe' -Recurse -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+          if (-not $pc) { throw 'pkg-config.exe not found after installing pkgconfiglite' }
+          "PKG_CONFIG_EXE=$($pc.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Check GStreamer elements
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GSTREAMER_ROOT\bin;$env:PATH"
+          foreach ($e in 'opusenc','opusdec','rtpopuspay','udpsink','rtpjitterbuffer','audioresample','audioconvert') {
+            gst-inspect-1.0.exe $e *> $null
+            if ($LASTEXITCODE -ne 0) { throw "missing GStreamer element: $e" }
+          }
+
+      - name: Configure
+        shell: pwsh
+        env:
+          # LIBDIR (not PATH) replaces the default search path, so the
+          # MinGW/ucrt64 glib on the runner image cannot leak into an MSVC link.
+          PKG_CONFIG_LIBDIR: C:\gstreamer\1.0\msvc_x86_64\lib\pkgconfig
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64 "-DPKG_CONFIG_EXECUTABLE=$env:PKG_CONFIG_EXE"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test transport
+        shell: pwsh
+        env:
+          PKG_CONFIG_LIBDIR: C:\gstreamer\1.0\msvc_x86_64\lib\pkgconfig
+        run: |
+          $env:PATH = "$env:GSTREAMER_ROOT\bin;$env:PATH"
+          cmake -B build-test -G "Visual Studio 17 2022" -A x64 "-DPKG_CONFIG_EXECUTABLE=$env:PKG_CONFIG_EXE" test
+          cmake --build build-test --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build-test\Release\loopback_test.exe 4 5911
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build-test\Release\lifecycle_test.exe
+          exit $LASTEXITCODE
+
+      - name: Upload externals
+        uses: actions/upload-artifact@v4
+        with:
+          name: max-rtpopus-windows-x64
+          path: externals\
+          if-no-files-found: error

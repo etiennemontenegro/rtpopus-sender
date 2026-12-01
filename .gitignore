@@ -1,0 +1,6 @@
+build/
+externals/
+*.mxo
+*.mxe64
+*.mxl_*
+.DS_Store
