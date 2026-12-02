@@ -76,6 +76,11 @@ jobs:
           mkdir -p "$stage"
           cp package-info.json README.md license.md "$stage"/
           cp -R externals "$stage"/externals
+          # The object name Max looks up is the file name, so a build whose
+          # externals are not named as documented must not become an artifact.
+          for f in 'rtpopus.send~' 'rtpopus.receive~'; do
+            [ -d "externals/$f.mxo" ] || { echo "::error::missing externals/$f.mxo"; exit 1; }
+          done
           ditto -c -k --sequesterRsrc --keepParent "$stage" "$zip"
           unzip -l "$zip"
 
@@ -211,6 +216,11 @@ jobs:
           $stage = 'dist\max-rtpopus'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item package-info.json, README.md, license.md $stage
+          # The object name Max looks up is the file name, so a build whose
+          # externals are not named as documented must not become an artifact.
+          foreach ($f in 'rtpopus.send~', 'rtpopus.receive~') {
+            if (-not (Test-Path "externals\$f.mxe64")) { throw "missing externals\$f.mxe64" }
+          }
           Copy-Item -Recurse externals "$stage\externals"
           Compress-Archive -Path $stage -DestinationPath $zip
           Add-Type -AssemblyName System.IO.Compression.FileSystem

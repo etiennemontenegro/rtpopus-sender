@@ -49,8 +49,8 @@ by CMake and pinned to a commit. It ships the Max import libraries (Windows) and
 the weak-undefined linker flags (macOS), so **a Max installation is not needed
 to compile** — only Max to run the result.
 
-The externals are plain `CMake MODULE` targets named `rtpopus_send_tilde` /
-`rtpopus_receive_tilde`, which the SDK turns into `rtpopus.send~.mxo` (macOS) or
+The externals are plain `CMake MODULE` targets named `rtpopus.send_tilde` /
+`rtpopus.receive_tilde`, which the SDK turns into `rtpopus.send~.mxo` (macOS) or
 `rtpopus.send~.mxe64` (Windows). `ext_main` is exported automatically through the
 `C74_EXPORT` declaration in `ext.h`, so no `.def` file or export list is needed
 on Windows.
