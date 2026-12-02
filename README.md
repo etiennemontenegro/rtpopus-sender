@@ -131,13 +131,34 @@ CMake's `FindPkgConfig` resolves GStreamer's `-lgstreamer-1.0` flags to the
 dependency.
 
 **Runtime.** `C:\Program Files\gstreamer\1.0\msvc_x86_64\bin` (or the older
-`C:\gstreamer\1.0\msvc_x86_64\bin`) must be on `PATH` **before Max
-starts**; otherwise the `.mxe64` fails to load because its GStreamer DLLs cannot
-be resolved. Setting the user/system environment variable and restarting Max is
-the reliable route (the official installer sets it for the current user, but Max
-must be restarted to inherit it). Copying the DLLs next to the `.mxe64` also
-works, but GStreamer still needs its plugin directory — keep the installer's
-`GST_PLUGIN_PATH_1_0` intact.
+`C:\gstreamer\1.0\msvc_x86_64\bin`) must be on `PATH` **before Max starts**,
+otherwise the `.mxe64` cannot resolve its GStreamer DLLs and Max reports
+`error 126 loading external`. The installer only defines `GSTREAMER_ROOT_X86_64`;
+GStreamer's own documentation leaves adding `bin` to `PATH` to the application,
+so add it yourself (System Properties → Environment Variables → `Path`) and then
+quit and relaunch Max: Max inherits the environment from Explorer when it starts,
+so a Max that was already running never sees the new entry.
+
+Nothing else has to be configured — GStreamer looks for its plugins relative to
+`gstreamer-1.0-0.dll` (`<dll folder>\..\lib\gstreamer-1.0`), so `PATH` alone is
+enough unless you moved the installation's folders around (then set
+`GST_PLUGIN_PATH`).
+
+**`error 126 loading external`.** Windows failed to find a DLL the `.mxe64`
+imports: `gstreamer-1.0-0`, `gstapp-1.0-0`, `gobject-2.0-0`, `glib-2.0-0`
+(`MaxAPI.dll` and `MaxAudio.dll` come from Max itself). Check from a **fresh**
+PowerShell window:
+
+```powershell
+'gstreamer-1.0-0','gstapp-1.0-0','gobject-2.0-0','glib-2.0-0' |
+  ForEach-Object { "$_.dll -> " + ((where.exe "$_.dll" 2>$null) -join '; ') }
+```
+
+Every line must resolve to a path inside that MSVC GStreamer's `bin`. A MinGW
+build (MSYS2 `pacman`) will not satisfy these imports: its DLLs are named
+`libgstreamer-1.0-0.dll`, `libglib-2.0-0.dll`, and so on. If `where.exe` finds
+the right files but Max still fails, Max is running with an older environment —
+quit Max completely (check the tray/Task Manager) and start it again.
 
 ### Installing as a Max package
 
