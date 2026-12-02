@@ -73,6 +73,8 @@ jobs:
   windows:
     name: Windows x64
     runs-on: windows-2022
+    # Backstop: a wedged installer must fail the job, not burn the 6h default.
+    timeout-minutes: 60
     env:
       GSTREAMER_ROOT: C:\gstreamer\1.0\msvc_x86_64
     steps:
@@ -86,11 +88,34 @@ jobs:
           $ErrorActionPreference = 'Stop'
           # Keep in sync with the GStreamer version in README.md. One installer
           # provides both the runtime DLLs and the headers/import libraries.
-          $v   = '1.28.9'
-          $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$v/msvc/gstreamer-1.0-msvc-x86_64-$v.exe"
-          $exe = Join-Path $env:RUNNER_TEMP 'gstreamer.exe'
-          curl.exe -fsSL --retry 3 -o $exe $url
-          Start-Process -FilePath $exe -ArgumentList '/S' -Wait
+          $v    = '1.28.9'
+          $url  = "https://gstreamer.freedesktop.org/data/pkg/windows/$v/msvc/gstreamer-1.0-msvc-x86_64-$v.exe"
+          $exe  = Join-Path $env:RUNNER_TEMP 'gstreamer.exe'
+          $log  = Join-Path $env:RUNNER_TEMP 'gstreamer-install.log'
+
+          curl.exe -fsSL --retry 3 --retry-all-errors -o $exe $url
+          # Native command failures do not throw in PowerShell, so check by hand.
+          if ($LASTEXITCODE -ne 0) { throw "GStreamer download failed (curl exit $LASTEXITCODE)" }
+
+          $want = (Invoke-RestMethod "$url.sha256sum").Split(' ')[0].ToLowerInvariant()
+          $got  = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $want) { throw "GStreamer checksum mismatch: $got != $want" }
+
+          # This installer is Inno Setup, whose silent switch is /VERYSILENT.
+          # NSIS's /S is meaningless here: Inno ignores it and opens the normal
+          # interactive wizard, which nobody can click on a hosted runner, so
+          # the step hangs until the job timeout.
+          $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log")
+          $p = Start-Process -FilePath $exe -ArgumentList $installArgs -PassThru
+          if (-not $p.WaitForExit(15 * 60 * 1000)) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            throw 'GStreamer installer did not finish within 15 minutes'
+          }
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log -Tail 40 }
+            throw "GStreamer installer failed with exit code $($p.ExitCode)"
+          }
+
           if (-not (Test-Path "$env:GSTREAMER_ROOT\lib\pkgconfig")) {
             throw "GStreamer did not install to $env:GSTREAMER_ROOT"
           }
