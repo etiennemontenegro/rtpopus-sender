@@ -26,6 +26,8 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <windows.h>
+#include <cwchar>
 #endif
 
 #include "rtpopus_core.h"
@@ -53,6 +55,59 @@ static bool debug_enabled()
     return enabled;
 }
 
+/* Plugin directory of a bundled runtime, empty when GStreamer is a normal
+   system install. Only used to explain a missing-plugin error. */
+static std::string g_packaged_plugin_dir;
+
+#ifdef _WIN32
+/* Release zips carry a GStreamer runtime in <package>/support, which Max puts
+   on the DLL search path, and its plugins in <package>/lib/gstreamer-1.0.
+   GStreamer's default plugin search is relative to the prefix its DLLs were
+   built for (an official install), which a Max package cannot reproduce, so
+   register the packaged directory explicitly. No-op when the directory is
+   absent, i.e. for a build that uses a system GStreamer. */
+static std::string scan_packaged_plugins()
+{
+    static const int module_marker = 0; // any address inside this module
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&module_marker), &self)) {
+        return {};
+    }
+
+    wchar_t path[MAX_PATH];
+    const DWORD len = GetModuleFileNameW(self, path, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        return {};
+    }
+
+    // <package>/externals/<object>.mxe64 -> <package>/lib/gstreamer-1.0
+    for (int up = 0; up < 2; ++up) {
+        wchar_t* slash = wcsrchr(path, L'\\');
+        if (!slash) {
+            return {};
+        }
+        *slash = L'\0';
+    }
+    std::wstring dir(path);
+    dir += L"\\lib\\gstreamer-1.0";
+    if (GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return {};
+    }
+
+    gchar* utf8 = g_utf16_to_utf8(reinterpret_cast<const gunichar2*>(dir.c_str()), -1,
+                                  nullptr, nullptr, nullptr);
+    if (!utf8) {
+        return {};
+    }
+    gst_registry_scan_path(gst_registry_get(), utf8);
+    std::string scanned(utf8);
+    g_free(utf8);
+    return scanned;
+}
+#endif
+
 void init_gstreamer()
 {
     static std::once_flag once;
@@ -61,7 +116,27 @@ void init_gstreamer()
         // Keep GStreamer's own chatter out of Max's console; real problems
         // arrive through the bus and are reported on the status outlet.
         gst_debug_set_default_threshold(GST_LEVEL_WARNING);
+#ifdef _WIN32
+        g_packaged_plugin_dir = scan_packaged_plugins();
+#endif
+        if (debug_enabled()) {
+            fprintf(stderr, "[rtpopus] plugins: %s\n",
+                    g_packaged_plugin_dir.empty() ? "GStreamer defaults"
+                                                  : g_packaged_plugin_dir.c_str());
+        }
     });
+}
+
+static std::string pipeline_error_text(const char* side, const GError* err)
+{
+    std::string message = err ? err->message : "unknown";
+    // A plugin that never loaded surfaces as "no element \"x\""; say where we
+    // looked, because that is the only part the user can act on.
+    if (message.find("no element") != std::string::npos) {
+        message += "; plugins searched: ";
+        message += g_packaged_plugin_dir.empty() ? "GStreamer defaults" : g_packaged_plugin_dir;
+    }
+    return std::string(side) + ": cannot build pipeline: " + message;
 }
 
 static std::string sanitize_host(const std::string& in)
@@ -318,9 +393,8 @@ bool Sender::start(const Config& cfg)
     GError* err = nullptr;
     GstElement* pipeline = gst_parse_launch(make_sender_pipeline(cfg_).c_str(), &err);
     if (!pipeline || err) {
-        char text[512];
-        snprintf(text, sizeof(text), "send: cannot build pipeline: %s", err ? err->message : "unknown");
-        status_.post("error", text);
+        const std::string text = pipeline_error_text("send", err);
+        status_.post("error", text.c_str());
         if (err) {
             g_error_free(err);
         }
@@ -504,9 +578,8 @@ bool Receiver::start(const Config& cfg)
     GError* err = nullptr;
     GstElement* pipeline = gst_parse_launch(make_receiver_pipeline(cfg_).c_str(), &err);
     if (!pipeline || err) {
-        char text[512];
-        snprintf(text, sizeof(text), "receive: cannot build pipeline: %s", err ? err->message : "unknown");
-        status_.post("error", text);
+        const std::string text = pipeline_error_text("receive", err);
+        status_.post("error", text.c_str());
         if (err) {
             g_error_free(err);
         }

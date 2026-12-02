@@ -263,6 +263,13 @@ jobs:
             --out "$stage\support" --plugins-out "$stage\lib\gstreamer-1.0"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          # rtpopus_core derives support\..\lib\gstreamer-1.0 from its own
+          # module path, so this exact layout is load-bearing.
+          foreach ($p in "$stage\support\gstreamer-1.0-0.dll",
+                         "$stage\lib\gstreamer-1.0\gstapp.dll") {
+            if (-not (Test-Path $p)) { throw "package layout is missing $p" }
+          }
+
           Compress-Archive -Path $stage -DestinationPath $zip
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $z = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
