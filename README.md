@@ -159,6 +159,10 @@ ln -s "$PWD/build/package" "$HOME/Documents/Max 9/Packages/max-rtpopus"
 Then restart Max (or `Max → File → Refresh Packages`) and type
 `rtpopus.send~` / `rtpopus.receive~` in an object box.
 
+Alternatively, download a release zip and unpack it into your Packages folder
+(see [Releases](#releases)); each zip already contains `max-rtpopus/` with
+`package-info.json`, `externals/` and the docs.
+
 ### Continuous integration
 
 `.github/workflows/build.yml` builds and tests all three binaries on every push
@@ -166,9 +170,9 @@ and pull request:
 
 | job | runner | artifact |
 |---|---|---|
-| macOS arm64 | `macos-15` | `max-rtpopus-macos-arm64` |
-| macOS x86_64 | `macos-15-intel` | `max-rtpopus-macos-x86_64` |
-| Windows x64 | `windows-2022` | `max-rtpopus-windows-x64` |
+| macOS arm64 | `macos-15` | `max-rtpopus-<version>-macos-arm64.zip` |
+| macOS x86_64 | `macos-15-intel` | `max-rtpopus-<version>-macos-x86_64.zip` |
+| Windows x64 | `windows-2022` | `max-rtpopus-<version>-windows-x64.zip` |
 
 Each job installs GStreamer (Homebrew on macOS, the MSVC installer on Windows),
 checks that the required plugins exist, builds the externals, then runs
@@ -176,6 +180,27 @@ checks that the required plugins exist, builds the externals, then runs
 on real macOS and Windows machines, not just compiled. The GStreamer version used
 on Windows is pinned in the workflow; bump it together with the requirement
 above.
+
+### Releases
+
+Releases are tag-driven, so a green build alone never publishes anything:
+
+```bash
+# 1. bump "version" in package-info.json and commit it
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The tag push reruns the three builds; if they pass, the `release` job checks that
+the tag matches `package-info.json` (a mismatch fails the job rather than shipping
+inconsistent assets) and attaches the three package zips to
+`https://github.com/etiennemontenegro/rtpopus-sender/releases`. Re-running a tag
+build replaces the assets instead of failing.
+
+Max loads one architecture per package, so pick the zip for your machine:
+Apple Silicon → `macos-arm64`, Intel Mac → `macos-x86_64`, Windows →
+`windows-x64`.
+
 
 ---
 

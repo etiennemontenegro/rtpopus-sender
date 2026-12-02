@@ -3,6 +3,7 @@ name: build
 on:
   push:
     branches: [main, master]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -62,11 +63,27 @@ jobs:
           ./build-test/loopback_test 4 5910
           ./build-test/lifecycle_test
 
-      - name: Upload externals
+      # Stage the same tree `-DMAX_SDK_PACKAGE_OUT_OF_TREE=ON` would produce, so
+      # the zip can be unpacked straight into ~/Documents/Max 9/Packages.
+      # ditto keeps the .mxo bundle permissions and the ad-hoc signature intact;
+      # the artifact upload on its own does not preserve exec bits.
+      - name: Package
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version package-info.json)
+          zip="dist/max-rtpopus-$version-macos-${{ matrix.arch }}.zip"
+          stage="dist/max-rtpopus"
+          mkdir -p "$stage"
+          cp package-info.json README.md license.md "$stage"/
+          cp -R externals "$stage"/externals
+          ditto -c -k --sequesterRsrc --keepParent "$stage" "$zip"
+          unzip -l "$zip"
+
+      - name: Upload package
         uses: actions/upload-artifact@v4
         with:
           name: max-rtpopus-macos-${{ matrix.arch }}
-          path: externals/
+          path: dist/*.zip
           if-no-files-found: error
 
   # ----------------------------------------------------------------- Windows
@@ -184,9 +201,75 @@ jobs:
           .\build-test\Release\lifecycle_test.exe
           exit $LASTEXITCODE
 
-      - name: Upload externals
+      # Same package tree as the macOS jobs, so both platforms unzip the same way.
+      - name: Package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content package-info.json -Raw | ConvertFrom-Json).version
+          $zip   = "dist\max-rtpopus-$version-windows-x64.zip"
+          $stage = 'dist\max-rtpopus'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item package-info.json, README.md, license.md $stage
+          Copy-Item -Recurse externals "$stage\externals"
+          Compress-Archive -Path $stage -DestinationPath $zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
+          $z.Entries | Select-Object -First 10 | ForEach-Object { $_.FullName }
+          $z.Dispose()
+
+      - name: Upload package
         uses: actions/upload-artifact@v4
         with:
           name: max-rtpopus-windows-x64
-          path: externals\
+          path: dist\*.zip
           if-no-files-found: error
+
+  # ------------------------------------------------------------------ Release
+  #
+  # Tag-driven: `git tag v0.1.0 && git push origin v0.1.0` publishes the three
+  # package zips built above. Ordinary branch pushes only run the build jobs.
+  release:
+    name: Release
+    needs: [macos, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and attach assets
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      # The zips embed package-info.json, so a tag that disagrees with it would
+      # ship a package whose version contradicts the release page.
+      - name: Check the tag matches package-info.json
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          want=$(jq -r .version package-info.json)
+          if [ "$tag" != "$want" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package-info.json version $want"
+            exit 1
+          fi
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Re-running a tag build replaces the assets instead of failing.
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip \
+              --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.zip \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes \
+              --verify-tag
+          fi
+
