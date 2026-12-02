@@ -101,8 +101,10 @@ Max externals are built with **MSVC** (or clang-cl using the MSVC ABI). MinGW
 builds use a different C++ runtime and are not supported by Max. GStreamer
 publishes matching MSVC development packages.
 
-1. Install the *GStreamer 1.x MSVC 64-bit (runtime and development)* installer
-   (default prefix `C:\gstreamer\1.0\msvc_x86_64`).
+1. Install the *GStreamer 1.x MSVC 64-bit (runtime and development)* installer.
+   Current releases install per-machine under
+   `C:\Program Files\gstreamer\1.0\msvc_x86_64`; older ones used
+   `C:\gstreamer\1.0\msvc_x86_64`. Use whichever prefix holds `lib\pkgconfig`.
 2. Install Visual Studio 2022 with the C++ workload, CMake, and MSYS2 (only for
    `pkg-config.exe`).
 3. From a **PowerShell** window, keeping MSVC's generator but borrowing MSYS2's
@@ -110,9 +112,11 @@ publishes matching MSVC development packages.
 
 ```powershell
 $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+# Adjust this if your installer used the older C:\gstreamer prefix.
+$env:GSTREAMER_ROOT = "C:\Program Files\gstreamer\1.0\msvc_x86_64"
 # LIBDIR, not PATH: this hides MSYS2's own .pc files so the MinGW glib/GStreamer
 # cannot leak into an MSVC link.
-$env:PKG_CONFIG_LIBDIR = "C:\gstreamer\1.0\msvc_x86_64\lib\pkgconfig"
+$env:PKG_CONFIG_LIBDIR = "$env:GSTREAMER_ROOT\lib\pkgconfig"
 
 cmake -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release
@@ -126,7 +130,8 @@ CMake's `FindPkgConfig` resolves GStreamer's `-lgstreamer-1.0` flags to the
 `gstreamer-1.0.lib` import libraries, so the MSVC link is the same as any other
 dependency.
 
-**Runtime.** `C:\gstreamer\1.0\msvc_x86_64\bin` must be on `PATH` **before Max
+**Runtime.** `C:\Program Files\gstreamer\1.0\msvc_x86_64\bin` (or the older
+`C:\gstreamer\1.0\msvc_x86_64\bin`) must be on `PATH` **before Max
 starts**; otherwise the `.mxe64` fails to load because its GStreamer DLLs cannot
 be resolved. Setting the user/system environment variable and restarting Max is
 the reliable route (the official installer sets it for the current user, but Max
