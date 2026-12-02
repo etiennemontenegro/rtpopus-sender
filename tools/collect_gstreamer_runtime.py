@@ -65,8 +65,7 @@ def index_search_paths(dirs):
         if not os.path.isdir(directory):
             sys.exit(f"--search is not a directory: {directory}")
         for name in os.listdir(directory):
-            if name.lower().endswith(".dll"):
-                index.setdefault(name.lower(), os.path.join(directory, name))
+            index.setdefault(name.lower(), os.path.join(directory, name))
     return index
 
 
