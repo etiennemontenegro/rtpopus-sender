@@ -75,8 +75,6 @@ jobs:
     runs-on: windows-2022
     # Backstop: a wedged installer must fail the job, not burn the 6h default.
     timeout-minutes: 60
-    env:
-      GSTREAMER_ROOT: C:\gstreamer\1.0\msvc_x86_64
     steps:
       - uses: actions/checkout@v4
         with:
@@ -116,25 +114,34 @@ jobs:
             throw "GStreamer installer failed with exit code $($p.ExitCode)"
           }
 
-          if (-not (Test-Path "$env:GSTREAMER_ROOT\lib\pkgconfig")) {
+          # 1.28.9 installs per-machine into %ProgramFiles%\gstreamer\1.0\msvc_x86_64;
+          # older releases used C:\gstreamer\1.0\msvc_x86_64. Take whichever
+          # prefix actually received the files and hand it to the rest of the job.
+          $candidates = @(
+            "$env:ProgramFiles\gstreamer\1.0\msvc_x86_64"
+            'C:\gstreamer\1.0\msvc_x86_64'
+          )
+          $root = $candidates | Where-Object { Test-Path "$_\lib\pkgconfig" } | Select-Object -First 1
+
+          if (-not $root) {
             if (Test-Path $log) {
               Write-Host '--- installer log: destinations ---'
-              Select-String -Path $log -Pattern 'Dest filename|Install mode|Dir name|Group:' |
-                Select-Object -First 30 | ForEach-Object { $_.Line }
+              Select-String -Path $log -Pattern 'Dest filename|Install mode|Dir name' |
+                Select-Object -First 20 | ForEach-Object { $_.Line }
               Write-Host '--- installer log: tail ---'
               Get-Content $log -Tail 15
             } else {
               Write-Host "no installer log at $log"
             }
-            Write-Host '--- install tree ---'
-            foreach ($root in 'C:\gstreamer', 'C:\Program Files\gstreamer') {
-              if (Test-Path $root) {
-                Get-ChildItem $root -Recurse -Depth 3 |
-                  Select-Object -First 40 | ForEach-Object { $_.FullName }
-              }
-            }
-            throw "GStreamer did not install to $env:GSTREAMER_ROOT"
+            throw 'GStreamer was installed, but no lib\pkgconfig was found in any known prefix'
           }
+
+          Write-Host "GStreamer installed to $root"
+          "GSTREAMER_ROOT=$root" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          # LIBDIR (not PATH) replaces the default search path, so the
+          # MinGW/ucrt64 glib on the runner image cannot leak into an MSVC link.
+          "PKG_CONFIG_LIBDIR=$root\lib\pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "$root\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
       - name: Install pkg-config
         shell: pwsh
@@ -151,7 +158,6 @@ jobs:
       - name: Check GStreamer elements
         shell: pwsh
         run: |
-          $env:PATH = "$env:GSTREAMER_ROOT\bin;$env:PATH"
           foreach ($e in 'opusenc','opusdec','rtpopuspay','udpsink','rtpjitterbuffer','audioresample','audioconvert') {
             gst-inspect-1.0.exe $e *> $null
             if ($LASTEXITCODE -ne 0) { throw "missing GStreamer element: $e" }
@@ -159,11 +165,9 @@ jobs:
 
       - name: Configure
         shell: pwsh
-        env:
-          # LIBDIR (not PATH) replaces the default search path, so the
-          # MinGW/ucrt64 glib on the runner image cannot leak into an MSVC link.
-          PKG_CONFIG_LIBDIR: C:\gstreamer\1.0\msvc_x86_64\lib\pkgconfig
         run: |
+          # PKG_CONFIG_LIBDIR and PATH come from the install step via GITHUB_ENV
+          # and GITHUB_PATH, so there is one source of truth for the prefix.
           cmake -B build -G "Visual Studio 17 2022" -A x64 "-DPKG_CONFIG_EXECUTABLE=$env:PKG_CONFIG_EXE"
 
       - name: Build
@@ -171,10 +175,7 @@ jobs:
 
       - name: Test transport
         shell: pwsh
-        env:
-          PKG_CONFIG_LIBDIR: C:\gstreamer\1.0\msvc_x86_64\lib\pkgconfig
         run: |
-          $env:PATH = "$env:GSTREAMER_ROOT\bin;$env:PATH"
           cmake -B build-test -G "Visual Studio 17 2022" -A x64 "-DPKG_CONFIG_EXECUTABLE=$env:PKG_CONFIG_EXE" test
           cmake --build build-test --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
