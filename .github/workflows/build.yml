@@ -222,10 +222,51 @@ jobs:
             if (-not (Test-Path "externals\$f.mxe64")) { throw "missing externals\$f.mxe64" }
           }
           Copy-Item -Recurse externals "$stage\externals"
+
+          # Windows resolves the externals' GStreamer imports before any of our
+          # code runs, but Max puts a package's support/ folder on the DLL search
+          # path, so bundling the runtime there removes the PATH requirement (and
+          # the error 126 it causes). GStreamer looks for plugins at
+          # <folder of gstreamer-1.0-0.dll>\..\lib\gstreamer-1.0, which is
+          # lib\gstreamer-1.0 next to the package's support\ folder.
+          $elements = 'appsrc', 'appsink', 'capsfilter', 'queue', 'audioconvert',
+                      'audioresample', 'opusenc', 'opusdec', 'rtpopuspay',
+                      'rtpopusdepay', 'udpsink', 'udpsrc', 'rtpjitterbuffer'
+          $plugins = foreach ($e in $elements) {
+            $line = gst-inspect-1.0.exe $e 2>$null | Select-String -Pattern '^\s+Filename\s+(.+)$' |
+                      Select-Object -First 1
+            if (-not $line) { throw "no installed plugin provides $e" }
+            $line.Matches[0].Groups[1].Value.Trim()
+          }
+          $plugins = $plugins | Sort-Object -Unique
+
+          python -m pip install --quiet --disable-pip-version-check pefile
+          $collect = @('tools\collect_gstreamer_runtime.py',
+                       '--search', "$env:GSTREAMER_ROOT\bin",
+                       '--search', "$env:GSTREAMER_ROOT\lib\gstreamer-1.0",
+                       '--out', 'support',
+                       '--plugins-out', 'lib\gstreamer-1.0')
+          foreach ($p in $plugins) { $collect += @('--plugin', $p) }
+          $collect += @('externals\rtpopus.send~.mxe64', 'externals\rtpopus.receive~.mxe64')
+          python @collect
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Copy-Item -Recurse support "$stage\support"
+          Copy-Item -Recurse 'lib\gstreamer-1.0' "$stage\lib\gstreamer-1.0"
+          Copy-Item -Recurse LICENSES "$stage\LICENSES"
+
+          # Re-check the staged tree: a file that never got copied is error 126
+          # for the user, and zips are hard to inspect after the fact.
+          python tools\collect_gstreamer_runtime.py --verify `
+            --search "$env:GSTREAMER_ROOT\bin" `
+            --search "$env:GSTREAMER_ROOT\lib\gstreamer-1.0" `
+            --out "$stage\support" --plugins-out "$stage\lib\gstreamer-1.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           Compress-Archive -Path $stage -DestinationPath $zip
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $z = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
-          $z.Entries | Select-Object -First 10 | ForEach-Object { $_.FullName }
+          "staged support/: $(($z.Entries | Where-Object FullName -like '*/support/*').Count) files, $(($z.Entries | Where-Object FullName -like '*/lib/gstreamer-1.0/*').Count) plugins"
           $z.Dispose()
 
       - name: Upload package

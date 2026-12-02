@@ -130,23 +130,29 @@ CMake's `FindPkgConfig` resolves GStreamer's `-lgstreamer-1.0` flags to the
 `gstreamer-1.0.lib` import libraries, so the MSVC link is the same as any other
 dependency.
 
-**Runtime.** `C:\Program Files\gstreamer\1.0\msvc_x86_64\bin` (or the older
-`C:\gstreamer\1.0\msvc_x86_64\bin`) must be on `PATH` **before Max starts**,
-otherwise the `.mxe64` cannot resolve its GStreamer DLLs and Max reports
-`error 126 loading external`. The installer only defines `GSTREAMER_ROOT_X86_64`;
-GStreamer's own documentation leaves adding `bin` to `PATH` to the application,
-so add it yourself (System Properties → Environment Variables → `Path`) and then
-quit and relaunch Max: Max inherits the environment from Explorer when it starts,
-so a Max that was already running never sees the new entry.
+**Runtime, release zip.** The `windows-x64` release zip is self-contained: a
+pruned GStreamer runtime sits in `support/` and the plugins the externals use in
+`lib/gstreamer-1.0/`. Max puts a package's `support/` folder on the Windows DLL
+search path, and GStreamer finds plugins at `<dll folder>\..\lib\gstreamer-1.0`,
+so there is nothing to install and nothing to add to `PATH`. Those DLLs are
+LGPL-2.1; `LICENSES/` in the zip carries the notice and where to get the sources.
 
-Nothing else has to be configured — GStreamer looks for its plugins relative to
-`gstreamer-1.0-0.dll` (`<dll folder>\..\lib\gstreamer-1.0`), so `PATH` alone is
-enough unless you moved the installation's folders around (then set
-`GST_PLUGIN_PATH`).
+**Runtime, source build.** Builds you make yourself link against the GStreamer
+you installed, so `C:\Program Files\gstreamer\1.0\msvc_x86_64\bin` (or the older
+`C:\gstreamer\1.0\msvc_x86_64\bin`) must be on `PATH` **before Max starts**,
+otherwise Max reports `error 126 loading external`. The installer only defines
+`GSTREAMER_ROOT_X86_64`; GStreamer's own documentation leaves adding `bin` to
+`PATH` to the application, so add it yourself (System Properties → Environment
+Variables → `Path`) and then quit and relaunch Max: Max inherits the environment
+from Explorer when it starts, so a Max that was already running never sees the
+new entry. Nothing else has to be configured unless you moved the installation's
+folders around (then set `GST_PLUGIN_PATH`).
 
 **`error 126 loading external`.** Windows failed to find a DLL the `.mxe64`
 imports: `gstreamer-1.0-0`, `gstapp-1.0-0`, `gobject-2.0-0`, `glib-2.0-0`
-(`MaxAPI.dll` and `MaxAudio.dll` come from Max itself). Check from a **fresh**
+(`MaxAPI.dll` and `MaxAudio.dll` come from Max itself). A release zip should
+never hit this — if it does, `support/` did not arrive next to `externals/`, or
+Max did not put it on the search path. For source builds, check from a **fresh**
 PowerShell window:
 
 ```powershell
@@ -182,7 +188,8 @@ Then restart Max (or `Max → File → Refresh Packages`) and type
 
 Alternatively, download a release zip and unpack it into your Packages folder
 (see [Releases](#releases)); each zip already contains `max-rtpopus/` with
-`package-info.json`, `externals/` and the docs.
+`package-info.json`, `externals/` and the docs, and on Windows the GStreamer
+runtime too, so no separate install is needed.
 
 ### Continuous integration
 
@@ -201,6 +208,13 @@ checks that the required plugins exist, builds the externals, then runs
 on real macOS and Windows machines, not just compiled. The GStreamer version used
 on Windows is pinned in the workflow; bump it together with the requirement
 above.
+
+The Windows job then bundles the runtime: `tools/collect_gstreamer_runtime.py`
+walks the PE imports of the two externals and of the plugins the pipeline needs
+(`appsrc`, `opusenc`, `rtpopuspay`, `udpsink`, `rtpjitterbuffer`, …), copies
+everything GStreamer provides into `support/`, the plugins into
+`lib/gstreamer-1.0/`, and re-verifies the staged tree so a file missing from the
+zip fails the build instead of the user's Max.
 
 ### Releases
 
