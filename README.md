@@ -203,8 +203,59 @@ Then restart Max (or `Max → File → Refresh Packages`) and type
 
 Alternatively, download a release zip and unpack it into your Packages folder
 (see [Releases](#releases)); each zip already contains `max-rtpopus/` with
-`package-info.json`, `externals/` and the docs, and on Windows the GStreamer
-runtime too, so no separate install is needed.
+`package-info.json`, `externals/`, the docs, and the bundled GStreamer runtime
+(`support/` and `lib/gstreamer-1.0/`) on macOS and Windows, so no separate
+install is needed.
+
+#### macOS Gatekeeper and quarantine
+
+Release builds are ad-hoc signed, not notarized. If you download a zip with a
+browser, macOS attaches the quarantine attribute to it and propagates it to the
+files inside. When Max loads `support/libgstreamer-1.0.0.dylib` (or the bundled
+`gst-plugin-scanner`), Gatekeeper may show:
+
+> “libgstreamer-1.0.0.dylib” cannot be opened because macOS cannot confirm it
+> is not malicious.
+
+That is expected for a developer-signed build, not a damaged package. Remove the
+attribute from the **installed** package, recursively, then relaunch Max:
+
+```bash
+PKG="$HOME/Documents/Max 8/Packages/max-rtpopus"   # Max 9: .../Max 9/Packages/...
+xattr -dr com.apple.quarantine "$PKG"
+```
+
+`No such xattr: com.apple.quarantine` lines are harmless; they mean that file
+was not quarantined. To list what is still marked:
+
+```bash
+xattr -r -p com.apple.quarantine "$PKG"
+```
+
+If the prompt has already appeared, close it with **Cancel** (not “Move to
+Bin”), clear the attribute, and restart Max. A Max 9 copy that is a symlink
+shares the Max 8 folder, so clearing the real path covers both. If you installed
+from a GitHub **Actions artifact** (a zip inside a zip), clear the attribute
+**after the final unzip** — extracting the inner zip again re-applies it.
+
+You can avoid the prompt on later downloads by clearing the zip before
+extracting it:
+
+```bash
+xattr -d com.apple.quarantine ~/Downloads/max-rtpopus-<version>-macos-arm64.zip
+```
+
+Newer macOS versions may also attach `com.apple.provenance`. If the prompt
+persists after clearing quarantine, remove that too:
+
+```bash
+xattr -dr com.apple.provenance "$PKG"
+```
+
+Alternatively, after triggering the prompt once, allow the file in **System
+Settings → Privacy & Security → Open Anyway**. Clearing these attributes does
+not break the ad-hoc signature. To distribute the package without this step it
+would need a Developer ID signature and notarization.
 
 ### Continuous integration
 
@@ -504,7 +555,7 @@ g++ -std=c++17 -g -fsanitize=address,undefined -o /tmp/lifecycle_test \
 | `underruns` climbing | link too jittery for `@jitter`; raise it, then raise `@buffer` |
 | audio pitch wobbles slowly | `@buffer` is very small and the drift loop is working hard; use ≥ 40 ms |
 | `status eos` | sender stopped (DSP turned off closes nothing, but `stop` does) |
-| Max can't load the external | macOS: wrong architecture slice, quarantine, or `support/`+`lib/` not copied with the package; Windows: GStreamer `bin` not on `PATH` |
+| Max can't load the external | macOS: wrong architecture slice, quarantine (see [Gatekeeper and quarantine](#macos-gatekeeper-and-quarantine)), or `support/`+`lib/` not copied with the package; Windows: GStreamer `bin` not on `PATH` |
 | clicks every ~20 ms at high bitrate | Wi-Fi MTU/fragmentation; lower `@bitrate` to 96 or 64 |
 
 ---
