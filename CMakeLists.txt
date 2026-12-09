@@ -36,6 +36,12 @@ if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 endif()
 
+option(RTPOPUS_BUNDLE_MACOS
+       "Copy the GStreamer dylibs and plugin scanner into the macOS package" ON)
+set(RTPOPUS_CODESIGN_IDENTITY "-"
+    CACHE STRING
+    "codesign identity for bundled macOS files ('-' signs ad-hoc)")
+
 project(max-rtpopus LANGUAGES C CXX)
 
 if(WIN32)
@@ -64,3 +70,17 @@ pkg_check_modules(GST REQUIRED IMPORTED_TARGET
     gstreamer-1.0 gstreamer-app-1.0)
 
 add_subdirectory(source)
+
+# Make the macOS build self-contained: copy the GStreamer dylib closure and the
+# plugins into <package>/support and <package>/lib/gstreamer-1.0, rewrite the
+# install names, and re-sign. The release zips are just this tree.
+if(APPLE AND RTPOPUS_BUNDLE_MACOS)
+    add_custom_target(rtpopus_bundle ALL
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tools/bundle_macos_deps.sh"
+                --identity "${RTPOPUS_CODESIGN_IDENTITY}"
+                "$<TARGET_BUNDLE_DIR:rtpopus.send_tilde>"
+                "$<TARGET_BUNDLE_DIR:rtpopus.receive_tilde>"
+        DEPENDS rtpopus.send_tilde rtpopus.receive_tilde
+        COMMENT "Bundling GStreamer dylibs and plugins into the macOS package"
+        VERBATIM)
+endif()

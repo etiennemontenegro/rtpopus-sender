@@ -36,6 +36,10 @@
 #include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
 
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -43,6 +47,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 
 namespace rtpopus {
@@ -55,19 +60,19 @@ static bool debug_enabled()
     return enabled;
 }
 
-/* Plugin directory of a bundled runtime, empty when GStreamer is a normal
-   system install. Only used to explain a missing-plugin error. */
+/* Release zips carry a shared runtime next to externals/: dylibs/DLLs in
+   <package>/support and plugins in <package>/lib/gstreamer-1.0 (see
+   tools/bundle_macos_deps.sh and tools/collect_gstreamer_runtime.py). Find
+   those from the loaded module, because Max may install the package anywhere
+   and a relocated GStreamer cannot rely on its compiled-in prefix. */
 static std::string g_packaged_plugin_dir;
+#if defined(__APPLE__)
+static std::string g_packaged_scanner;
+#endif
 
-#ifdef _WIN32
-/* Release zips carry a GStreamer runtime in <package>/support, which Max puts
-   on the DLL search path, and its plugins in <package>/lib/gstreamer-1.0.
-   GStreamer's default plugin search is relative to the prefix its DLLs were
-   built for (an official install), which a Max package cannot reproduce, so
-   register the packaged directory explicitly. No-op when the directory is
-   absent, i.e. for a build that uses a system GStreamer. */
-static std::string scan_packaged_plugins()
+static std::filesystem::path module_directory()
 {
+#if defined(_WIN32)
     static const int module_marker = 0; // any address inside this module
     HMODULE self = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -75,54 +80,146 @@ static std::string scan_packaged_plugins()
                             reinterpret_cast<LPCWSTR>(&module_marker), &self)) {
         return {};
     }
-
     wchar_t path[MAX_PATH];
     const DWORD len = GetModuleFileNameW(self, path, MAX_PATH);
     if (len == 0 || len >= MAX_PATH) {
         return {};
     }
-
-    // <package>/externals/<object>.mxe64 -> <package>/lib/gstreamer-1.0
-    for (int up = 0; up < 2; ++up) {
-        wchar_t* slash = wcsrchr(path, L'\\');
-        if (!slash) {
-            return {};
-        }
-        *slash = L'\0';
+    return std::filesystem::path(std::wstring(path, len)).parent_path();
+#elif defined(__APPLE__)
+    static const int module_marker = 0; // an address inside this image
+    Dl_info info;
+    if (dladdr(&module_marker, &info) && info.dli_fname) {
+        return std::filesystem::path(info.dli_fname).parent_path();
     }
-    std::wstring dir(path);
-    dir += L"\\lib\\gstreamer-1.0";
-    if (GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        return {};
-    }
+    return {};
+#else
+    return {};
+#endif
+}
 
-    gchar* utf8 = g_utf16_to_utf8(reinterpret_cast<const gunichar2*>(dir.c_str()), -1,
+static bool is_directory(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    return std::filesystem::is_directory(path, ec);
+}
+
+static bool is_regular_file(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    return std::filesystem::is_regular_file(path, ec);
+}
+
+/* GStreamer takes UTF-8 paths; std::filesystem::path::string() is only UTF-8
+   on Unix, so convert from wide on Windows. */
+static std::string path_to_utf8(const std::filesystem::path& path)
+{
+#if defined(_WIN32)
+    const std::wstring wide = path.wstring();
+    gchar* utf8 = g_utf16_to_utf8(reinterpret_cast<const gunichar2*>(wide.c_str()), -1,
                                   nullptr, nullptr, nullptr);
     if (!utf8) {
         return {};
     }
-    gst_registry_scan_path(gst_registry_get(), utf8);
-    std::string scanned(utf8);
+    std::string out(utf8);
     g_free(utf8);
-    return scanned;
-}
+    return out;
+#else
+    return path.string();
 #endif
+}
+
+/* Walk up from the module to the package root (the directory holding
+   package-info.json), then note the packaged plugins and, on macOS, the plugin
+   scanner. Leaves everything empty for a non-package build (e.g. the test
+   binaries), which keeps GStreamer's normal search path. */
+static void discover_package_runtime()
+{
+    std::filesystem::path dir = module_directory();
+    std::filesystem::path root;
+    while (!dir.empty()) {
+        if (is_regular_file(dir / "package-info.json")) {
+            root = dir;
+            break;
+        }
+        const std::filesystem::path parent = dir.parent_path();
+        if (parent == dir) {
+            break;
+        }
+        dir = parent;
+    }
+    if (root.empty()) {
+        return;
+    }
+
+    const std::filesystem::path plugins = root / "lib" / "gstreamer-1.0";
+    if (is_directory(plugins)) {
+        g_packaged_plugin_dir = path_to_utf8(plugins);
+    }
+
+#if defined(__APPLE__)
+    const std::filesystem::path scanner = root / "support" / "gst-plugin-scanner";
+    if (is_regular_file(scanner)) {
+        g_packaged_scanner = path_to_utf8(scanner);
+        // gst_init() decides where the helper lives, so set this first.
+        g_setenv("GST_PLUGIN_SCANNER", g_packaged_scanner.c_str(), TRUE);
+    }
+#endif
+}
+
+/* True when the registry already knows the element. Used to avoid adding a
+   second copy of a plugin that a system GStreamer already provides. */
+static bool element_available(const char* name)
+{
+    GstPluginFeature* feature =
+        gst_registry_find_feature(gst_registry_get(), name, GST_TYPE_ELEMENT_FACTORY);
+    if (feature) {
+        gst_object_unref(feature);
+        return true;
+    }
+    return false;
+}
 
 void init_gstreamer()
 {
     static std::once_flag once;
     std::call_once(once, [] {
+        discover_package_runtime();
         gst_init(nullptr, nullptr);
         // Keep GStreamer's own chatter out of Max's console; real problems
         // arrive through the bus and are reported on the status outlet.
         gst_debug_set_default_threshold(GST_LEVEL_WARNING);
-#ifdef _WIN32
-        g_packaged_plugin_dir = scan_packaged_plugins();
-#endif
+        if (!g_packaged_plugin_dir.empty()) {
+            // Without a system GStreamer the compiled-in plugin path does not
+            // exist, so the package must supply every element. If the system
+            // already has them, leave its registry alone: registering the same
+            // plugin names twice just spams the Max console.
+            static const char* const needed[] = {
+                "appsrc",        "appsink",       "capsfilter", "queue",
+                "audioconvert",  "audioresample", "opusenc",    "opusdec",
+                "rtpopuspay",    "rtpopusdepay",  "udpsink",    "udpsrc",
+                "rtpjitterbuffer"};
+            bool missing = false;
+            for (const char* name : needed) {
+                if (!element_available(name)) {
+                    missing = true;
+                    break;
+                }
+            }
+            if (missing) {
+                gst_registry_scan_path(gst_registry_get(), g_packaged_plugin_dir.c_str());
+            }
+        }
         if (debug_enabled()) {
             fprintf(stderr, "[rtpopus] plugins: %s\n",
                     g_packaged_plugin_dir.empty() ? "GStreamer defaults"
                                                   : g_packaged_plugin_dir.c_str());
+#if defined(__APPLE__)
+            if (!g_packaged_scanner.empty()) {
+                fprintf(stderr, "[rtpopus] plugin scanner: %s\n",
+                        g_packaged_scanner.c_str());
+            }
+#endif
         }
     });
 }

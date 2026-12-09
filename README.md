@@ -58,7 +58,7 @@ on Windows.
 ### macOS
 
 ```bash
-brew install cmake pkg-config gstreamer gst-plugins-base gst-plugins-good
+brew install cmake pkg-config gstreamer
 git clone <this repo> max-rtpopus && cd max-rtpopus
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
@@ -68,7 +68,9 @@ The externals land in `externals/rtpopus.send~.mxo` and
 `externals/rtpopus.receive~.mxo`; the SDK ad-hoc signs them
 (`MAX_SDK_CODESIGN_EXTERNS` is on by default — pass
 `-DMAX_SDK_CODESIGN_IDENTITY="Developer ID Application: …"` to sign with a real
-identity).
+identity). The build also stages a **self-contained runtime**: `support/`
+(dylibs and the plugin scanner) and `lib/gstreamer-1.0/` (plugins) next to
+`externals/`, with every install name rewritten to `@loader_path`.
 
 **Architecture.** The SDK forces `x86_64` when no architecture is given, which
 cannot link an arm64 Homebrew GStreamer. This project therefore defaults
@@ -89,11 +91,24 @@ The default deployment target is 11.0 (the arm64 floor). If the linker warns
 that a Homebrew dylib was built for a newer macOS than that, raise it:
 `-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0`.
 
-**Runtime.** Homebrew dylibs carry absolute install names
-(`/opt/homebrew/…`), so a `.mxo` built against Homebrew runs only where that
-prefix exists. To distribute, copy the dylibs and GStreamer plugins into the
-bundle and rewrite their install names with `dylibbundler`, or build against
-`GStreamer.framework` (set `PKG_CONFIG_PATH` to its `lib/pkgconfig`).
+**Runtime.** The macOS package is self-contained. `cmake --build` runs
+`tools/bundle_macos_deps.sh`, which copies the transitive GStreamer dylib
+closure and the plugins the pipelines use into `support/` and
+`lib/gstreamer-1.0/`, rewrites install names to `@loader_path`, and re-signs
+every file. The result loads on a Mac without GStreamer installed, as long as
+the whole package folder (`package-info.json`, `externals/`, `support/`,
+`lib/`) is kept together. Pass `-DRTPOPUS_BUNDLE_MACOS=OFF` to skip bundling,
+or run the script by hand on a package that was copied elsewhere:
+
+```bash
+tools/bundle_macos_deps.sh \
+  ~/Documents/Max\ 8/Packages/max-rtpopus/externals/rtpopus.send~.mxo
+```
+
+Bundling needs GStreamer on the build machine; the resulting package does not.
+To sign with a real identity instead of ad-hoc, pass
+`-DRTPOPUS_CODESIGN_IDENTITY="Developer ID Application: …"` to CMake, or
+`--identity …` to the script.
 
 ### Windows
 
@@ -476,9 +491,10 @@ g++ -std=c++17 -g -fsanitize=address,undefined -o /tmp/lifecycle_test \
 * **DNS errors are only visible in GStreamer's log.** `udpsink` treats an
   unresolvable destination as a warning and keeps the pipeline alive, so the
   status outlet still says `started`. Check the address if you get silence.
-* **Runtime dependencies.** On macOS, Homebrew GStreamer dylibs are not
-  relocatable; on Windows, the GStreamer `bin` directory must be on `PATH`
-  before Max starts. See the build notes above for distributing a bundle.
+* **Runtime dependencies.** Release zips bundle their GStreamer runtime. A
+  source build with bundling disabled, or a Windows build whose DLLs are not on
+  `PATH`, needs a system GStreamer. On macOS keep the whole package folder
+  together: `support/` and `lib/` are part of it.
 
 ## Troubleshooting
 
@@ -488,14 +504,13 @@ g++ -std=c++17 -g -fsanitize=address,undefined -o /tmp/lifecycle_test \
 | `underruns` climbing | link too jittery for `@jitter`; raise it, then raise `@buffer` |
 | audio pitch wobbles slowly | `@buffer` is very small and the drift loop is working hard; use ≥ 40 ms |
 | `status eos` | sender stopped (DSP turned off closes nothing, but `stop` does) |
-| Max can't load the external | GStreamer runtime not on the loader path (Windows `PATH`, macOS Homebrew prefix) |
+| Max can't load the external | macOS: wrong architecture slice, quarantine, or `support/`+`lib/` not copied with the package; Windows: GStreamer `bin` not on `PATH` |
 | clicks every ~20 ms at high bitrate | Wi-Fi MTU/fragmentation; lower `@bitrate` to 96 or 64 |
 
 ---
 
 ## Licence
 
-MIT — see `license.md`. GStreamer itself is LGPL; the Opus plugin (`libgstopus`)
-and the RTP/Opus payloader come from `gst-plugins-base`/`gst-plugins-good`. If
-you ship binaries, respect their licences and make the GStreamer libraries
-replaceable.
+MIT — see `license.md`. GStreamer itself is LGPL; the Opus, RTP and UDP
+elements come from its base/good plugin sets. If you ship binaries, respect
+their licences and make the GStreamer libraries replaceable.

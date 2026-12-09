@@ -79,24 +79,42 @@ minos=$(otool -l "$bin" 2>/dev/null | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{pr
 # --------------------------------------------------------- linked libraries
 say "linked libraries"
 missing=0
+loaded=0
 while read -r dep; do
     case "$dep" in
-        @*|/usr/lib/*|/System/*|'') continue ;;
+        ''|/usr/lib/*|/System/*) continue ;;
+        @loader_path/*)
+            resolved="$(dirname "$bin")/${dep#@loader_path/}"
+            ;;
+        @executable_path/*)
+            resolved="$(dirname "$bin")/${dep#@executable_path/}"
+            ;;
+        @rpath/*)
+            # Bundled files use @loader_path, so a leftover @rpath is suspect.
+            resolved=""
+            ;;
+        *) resolved="$dep" ;;
     esac
-    if [[ -e "$dep" ]]; then
-        : # present
+    if [ -n "$resolved" ] && [ -e "$resolved" ]; then
+        loaded=$((loaded + 1))
     else
         bad "missing $dep"
         missing=$((missing + 1))
     fi
-done < <(otool -L "$bin" 2>/dev/null | tail -n +2 | awk '{print $1}')
+done < <(otool -L "$bin" 2>/dev/null | tail -n +2 | awk 'NF{print $1}')
 
-if [[ $missing -eq 0 ]]; then
-    ok "every non-system dylib resolves"
+if [ $missing -eq 0 ]; then
+    ok "all $loaded non-system dylibs resolve"
 else
-    warn "$missing dylib(s) missing. The macOS release links Homebrew GStreamer by absolute path"
-    warn "and does NOT bundle it. Install: brew install gstreamer gst-plugins-base gst-plugins-good"
-    warn "and make sure the brew prefix matches the paths above (arm64: /opt/homebrew)."
+    warn "$missing dylib(s) missing. A self-contained package keeps them in support/;"
+    warn "a Homebrew build needs: brew install gstreamer"
+fi
+
+pkg_root="$(cd "$mxo/../.." 2>/dev/null && pwd || true)"
+if [ -n "$pkg_root" ] && [ -d "$pkg_root/support" ]; then
+    ok "bundled support/ present ($(find "$pkg_root/support" -maxdepth 1 -type f | wc -l | tr -d ' ') files)"
+else
+    warn "no support/ next to externals/; this .mxo depends on a system GStreamer"
 fi
 
 # ------------------------------------------------------- signature / quarantine
@@ -133,19 +151,32 @@ fi
 
 # ------------------------------------------------------------------ GStreamer
 say "GStreamer"
-if command -v gst-inspect-1.0 >/dev/null 2>&1; then
-    printf '  %s\n' "$(gst-inspect-1.0 --version 2>/dev/null | head -1)"
+gst_inspect="$(command -v gst-inspect-1.0 2>/dev/null || true)"
+if [ -z "$gst_inspect" ] && command -v brew >/dev/null 2>&1; then
+    for candidate in \
+        "$(brew --prefix gstreamer 2>/dev/null || true)/bin/gst-inspect-1.0" \
+        "$(brew --prefix 2>/dev/null || true)/bin/gst-inspect-1.0"; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+            gst_inspect="$candidate"
+            break
+        fi
+    done
+fi
+if [ -n "$gst_inspect" ]; then
+    printf '  %s\n' "$("$gst_inspect" --version 2>/dev/null | head -1)"
     for e in opusenc opusdec rtpopuspay rtpopusdepay udpsink udpsrc \
              rtpjitterbuffer audioresample audioconvert appsrc appsink; do
-        if gst-inspect-1.0 "$e" >/dev/null 2>&1; then
+        if "$gst_inspect" "$e" >/dev/null 2>&1; then
             ok "element $e"
         else
             bad "element $e missing"
         fi
     done
+elif [ -n "$pkg_root" ] && [ -d "$pkg_root/support" ]; then
+    ok "no system GStreamer, but this package bundles its runtime"
 else
     bad "gst-inspect-1.0 not on PATH"
-    warn "install GStreamer: brew install gstreamer gst-plugins-base gst-plugins-good"
+    warn "install GStreamer: brew install gstreamer"
 fi
 if command -v brew >/dev/null 2>&1; then
     printf '  Homebrew prefix: %s\n' "$(brew --prefix)"

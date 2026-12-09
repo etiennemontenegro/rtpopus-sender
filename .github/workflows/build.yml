@@ -40,7 +40,7 @@ jobs:
           fetch-depth: 0 # the SDK derives a bundle version from git describe
 
       - name: Install GStreamer
-        run: brew install pkg-config gstreamer gst-plugins-base gst-plugins-good
+        run: brew install pkg-config gstreamer
 
       - name: Check GStreamer elements
         run: |
@@ -80,6 +80,24 @@ jobs:
           # externals are not named as documented must not become an artifact.
           for f in 'rtpopus.send~' 'rtpopus.receive~'; do
             [ -d "externals/$f.mxo" ] || { echo "::error::missing externals/$f.mxo"; exit 1; }
+          done
+          # rtpopus_bundle staged the relocated runtime next to externals/.
+          # Ship it, or the zip only loads on a machine with Homebrew GStreamer.
+          [ -f support/libgstreamer-1.0.0.dylib ] || { echo "::error::support/ is missing the GStreamer runtime"; exit 1; }
+          [ -d lib/gstreamer-1.0 ] || { echo "::error::lib/gstreamer-1.0 is missing"; exit 1; }
+          cp -R support "$stage"/support
+          cp -R lib "$stage"/lib
+          cp -R LICENSES "$stage"/LICENSES
+          # Prove the relocations worked: no absolute Homebrew paths, and every
+          # nested Mach-O still has a valid signature.
+          for f in 'rtpopus.send~' 'rtpopus.receive~'; do
+            bin=$(find "$stage/externals/$f.mxo/Contents/MacOS" -maxdepth 1 -type f | head -1)
+            if otool -L "$bin" | tail -n +2 | awk '{print $1}' \
+                 | grep -Eq '^(/opt/homebrew|/usr/local/Cellar|/usr/local/opt)/'; then
+              echo "::error::$f still links a Homebrew dylib"; exit 1
+            fi
+            codesign --verify --deep --strict "$stage/externals/$f.mxo" \
+              || { echo "::error::$f signature is invalid"; exit 1; }
           done
           ditto -c -k --sequesterRsrc --keepParent "$stage" "$zip"
           unzip -l "$zip"

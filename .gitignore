@@ -4,3 +4,6 @@ externals/
 *.mxe64
 *.mxl_*
 .DS_Store
+# macOS bundler output (see tools/bundle_macos_deps.sh)
+/support/
+/lib/
