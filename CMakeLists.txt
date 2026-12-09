@@ -1,5 +1,30 @@
 cmake_minimum_required(VERSION 3.25)
 
+# --- macOS platform defaults -----------------------------------------------
+# Set these *before* the Max SDK is fetched: max-sdk-base caches a 10.11
+# deployment target and x86_64, and a cached value is never overridden later.
+# APPLE is not defined until project(), so key off the host system here.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    # On Apple Silicon the SDK's x86_64 default cannot link Homebrew's arm64
+    # GStreamer. Default to the architecture the compiler runs as (arm64
+    # natively, x86_64 under Rosetta). Pass
+    # -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" for a universal build, which
+    # requires universal GStreamer dylibs.
+    if(NOT DEFINED CMAKE_OSX_ARCHITECTURES)
+        execute_process(COMMAND uname -m
+                        OUTPUT_VARIABLE _host_arch
+                        OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if(_host_arch MATCHES "^(arm64|x86_64)$")
+            set(CMAKE_OSX_ARCHITECTURES "${_host_arch}" CACHE STRING "Build architecture")
+        endif()
+    endif()
+    # 11.0 is the arm64 floor and the first macOS with <filesystem>. The SDK's
+    # 10.11 default makes libc++ mark std::filesystem unavailable.
+    if(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+    endif()
+endif()
+
 # --- Max SDK ---------------------------------------------------------------
 # max-sdk-base provides the C74 headers, the Max import libraries for Windows
 # and the CMake glue that turns a directory marked `max::external` into an
@@ -16,25 +41,6 @@ FetchContent_MakeAvailable(max-sdk-base)
 # Built externals go to <repo>/externals. That is the SDK's default for a
 # top-level project (see Once.cmake); do not set C74_LIBRARY_OUTPUT_DIRECTORY
 # here, as it would defeat -DMAX_SDK_PACKAGE_OUT_OF_TREE=ON.
-
-if(APPLE)
-    # The SDK forces x86_64 when no architecture is given. On Apple Silicon that
-    # cannot link Homebrew's arm64 GStreamer, so default to the architecture the
-    # compiler is running as (arm64 natively, x86_64 under Rosetta). Pass
-    # -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" for a universal build, which
-    # requires universal GStreamer dylibs. Must be set before project().
-    if(NOT DEFINED CMAKE_OSX_ARCHITECTURES)
-        execute_process(COMMAND uname -m
-                        OUTPUT_VARIABLE _host_arch
-                        OUTPUT_STRIP_TRAILING_WHITESPACE)
-        if(_host_arch MATCHES "^(arm64|x86_64)$")
-            set(CMAKE_OSX_ARCHITECTURES "${_host_arch}" CACHE STRING "Build architecture")
-        endif()
-    endif()
-    # 11.0 is the floor for arm64; Homebrew builds target much newer anyway,
-    # so a lower value only produces deployment-target warnings.
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
-endif()
 
 option(RTPOPUS_BUNDLE_MACOS
        "Copy the GStreamer dylibs and plugin scanner into the macOS package" ON)

@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
+
+# <filesystem> needs macOS 10.15+; use the same arm64 floor as the package.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+endif()
+
 project(rtpopus_test LANGUAGES CXX)
 
 find_package(PkgConfig REQUIRED)

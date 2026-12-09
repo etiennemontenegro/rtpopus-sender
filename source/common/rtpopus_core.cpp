@@ -98,13 +98,13 @@ static std::filesystem::path module_directory()
 #endif
 }
 
-static bool is_directory(const std::filesystem::path& path)
+static bool path_is_directory(const std::filesystem::path& path)
 {
     std::error_code ec;
     return std::filesystem::is_directory(path, ec);
 }
 
-static bool is_regular_file(const std::filesystem::path& path)
+static bool path_is_regular_file(const std::filesystem::path& path)
 {
     std::error_code ec;
     return std::filesystem::is_regular_file(path, ec);
@@ -138,7 +138,7 @@ static void discover_package_runtime()
     std::filesystem::path dir = module_directory();
     std::filesystem::path root;
     while (!dir.empty()) {
-        if (is_regular_file(dir / "package-info.json")) {
+        if (path_is_regular_file(dir / "package-info.json")) {
             root = dir;
             break;
         }
@@ -153,13 +153,13 @@ static void discover_package_runtime()
     }
 
     const std::filesystem::path plugins = root / "lib" / "gstreamer-1.0";
-    if (is_directory(plugins)) {
+    if (path_is_directory(plugins)) {
         g_packaged_plugin_dir = path_to_utf8(plugins);
     }
 
 #if defined(__APPLE__)
     const std::filesystem::path scanner = root / "support" / "gst-plugin-scanner";
-    if (is_regular_file(scanner)) {
+    if (path_is_regular_file(scanner)) {
         g_packaged_scanner = path_to_utf8(scanner);
         // gst_init() decides where the helper lives, so set this first.
         g_setenv("GST_PLUGIN_SCANNER", g_packaged_scanner.c_str(), TRUE);
