@@ -1,6 +1,6 @@
 {
   "name": "max-rtpopus",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "authors": [ "Etienne M." ],
   "description": "RTP/Opus audio streaming for Max/MSP, powered by GStreamer.",
   "tags": [ "audio", "network", "streaming", "rtp", "opus", "gstreamer" ],
